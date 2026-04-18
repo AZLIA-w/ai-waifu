@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Live2D 智能助手</title>
+    <style>
+        body { margin: 0; padding: 0; background-image:url('./images/background.png'); background-size: cover; font-family: sans-serif; display: flex; height: 100vh; overflow: hidden;}
+        #live2d-container { width: 50%; height: 100%; display: flex; justify-content: center; align-items: center; }
+        #live2d-canvas { width: 100%; height: 100%; }
+        /* #chat-container { width: 50%; padding: 40px; display: flex; flex-direction: column; } */
+        /* #chat-history { flex-grow: 1; background: rgba(0,0,0,0.3); padding: 20px; border-radius: 10px; overflow-y: auto; margin-bottom: 20px; } */
+        /* .msg { margin-bottom: 15px; line-height: 1.5; } */
+        /* .msg.user { color: #a8e6cf; } */
+        /* .msg.bot { color: #ffeb3b; } */
+        /* .input-area { display: flex; gap: 10px; } */
+        /* input[type="text"] { flex-grow: 1; padding: 15px; border-radius: 5px; border: none; font-size: 16px; } */
+        /* button { padding: 15px 30px; border-radius: 5px; border: none; background: #3498db; color: white; font-size: 16px; cursor: pointer; } */
+    </style>
+    
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+</head>
+<body>
+
+    <div id="live2d-container">
+        <canvas id="live2d-canvas"></canvas>
+    </div>
+
+    <!-- <div id="chat-container">
+        <h2>miniNeuro</h2>
+        <div id="chat-history">
+            <div class="msg bot">miniNeuro：你好！我是你的专属 AI，问我关于北京天气的事情试试？</div>
+        </div>
+        <div class="input-area">
+            <input type="text" id="user-input" placeholder="输入你想说的话 (例如: 北京今天天气怎么样)..." onkeypress="handleEnter(event)">
+            <button onclick="sendMessage()" id="send-btn">发送</button>
+        </div>
+    </div> -->
+
+    <script>
+        // ==========================================
+        // 1. Live2D 初始化逻辑
+        // ==========================================
+        const canvas = document.getElementById('live2d-canvas');
+        // 初始化 PixiJS 应用
+        const app = new PIXI.Application({
+            view: canvas,
+            autoStart: true,
+            transparent: true,
+            resizeTo: document.getElementById('live2d-container')
+        });
+
+        // 加载一个开源的测试 Live2D 模型 (Shizuku)
+        // 后续你可以把它替换成 /static/live2d/你的模型/模型.model3.json
+        // const modelUrl = "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display/test/assets/shizuku/shizuku.model.json";
+        const modelUrl = "static\\live2d\\Roxy\\Roxy_V1.model3.json";
+        let currentModel;
+
+        async function initLive2D() {
+            try {
+                currentModel = await PIXI.live2d.Live2DModel.from(modelUrl);
+                app.stage.addChild(currentModel);
+                
+                // 调整模型大小和位置居中
+                const scaleX = innerWidth * 0.7 / currentModel.width;
+                const scaleY = innerHeight / currentModel.height;
+                currentModel.scale.set(Math.min(scaleX, scaleY) * 0.8);
+                currentModel.anchor.set(0.5, 0.5);
+                currentModel.x = innerWidth * 0.5; 
+                currentModel.y = innerHeight * 0.5;
+                
+                console.log("Live2D 模型加载成功！");
+            } catch (e) {
+                console.error("Live2D 加载失败:", e);
+            }
+        }
+        initLive2D();
+
+        // ==========================================
+        // 2. 聊天与 MCP 交互逻辑
+        // ==========================================
+        const chatHistory = document.getElementById('chat-history');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+
+        function appendMessage(sender, text) {
+            const div = document.createElement('div');
+            div.className = `msg ${sender}`;
+            div.innerText = `${sender === 'user' ? '你' : 'miniNeuro'}：${text}`;
+            chatHistory.appendChild(div);
+            chatHistory.scrollTop = chatHistory.scrollHeight;
+        }
+
+        function handleEnter(e) {
+            if (e.key === 'Enter') sendMessage();
+        }
+
+        async function sendMessage() {
+            const text = userInput.value.trim();
+            if (!text) return;
+
+            // 1. 显示用户消息
+            appendMessage('user', text);
+            userInput.value = '';
+            sendBtn.disabled = true;
+            sendBtn.innerText = "思考中...";
+
+            // 触发看板娘随机动作 (如果模型支持)
+            if(currentModel && currentModel.internalModel.motionManager) {
+                 currentModel.internalModel.motionManager.startRandomMotion("tap_body");
+            }
+
+            try {
+                // 2. 发送请求给 FastAPI (Ollama)
+                const response = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: text })
+                });
+
+                const data = await response.json();
+                
+                if (data.reply) {
+                    appendMessage('bot', data.reply);
+                    // 注意：这里的口型同步会在阶段三做，目前只是展示文字和随机动作
+                } else {
+                    appendMessage('bot', "系统错误：" + data.error);
+                }
+
+            } catch (error) {
+                appendMessage('bot', "网络请求失败，请检查后端是否运行。");
+            } finally {
+                sendBtn.disabled = false;
+                sendBtn.innerText = "发送";
+            }
+        }
+    </script>
+</body>
+</html>

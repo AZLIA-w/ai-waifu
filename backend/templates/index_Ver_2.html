@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Live2D 核心展示 | 智能助手</title>
+    <style>
+        /* 彻底重置内外边距，消除滚动条干扰 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none; /* 避免拖拽选中干扰，但不影响交互 */
+        }
+
+        body {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;          /* 禁止滚动条，确保全屏纯净 */
+            background-image: url('./images/background.png');
+            background-size: cover;
+            background-position: center center;
+            background-repeat: no-repeat;
+            background-attachment: fixed;
+            font-family: 'Segoe UI', 'Poppins', 'Roboto', sans-serif;
+        }
+
+        /* Live2D 容器：全屏铺满，作为模型展示的舞台 */
+        #live2d-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            /* 保证内部canvas完全填充且模型绝对居中 */
+        }
+
+        /* canvas 填满整个容器，模型将基于画布坐标系居中 */
+        #live2d-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            outline: none;
+        }
+
+        /* 可选的加载提示 – 优雅淡入淡出，模型加载后自动隐藏 */
+        .loading-tip {
+            position: fixed;
+            bottom: 24px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            pointer-events: none;
+            font-size: 14px;
+            color: rgba(255, 255, 255, 0.7);
+            background: rgba(0, 0, 0, 0.4);
+            backdrop-filter: blur(6px);
+            display: inline-block;
+            width: fit-content;
+            margin: 0 auto;
+            padding: 8px 20px;
+            border-radius: 60px;
+            font-weight: 500;
+            letter-spacing: 0.5px;
+            z-index: 10;
+            transition: opacity 0.3s ease;
+        }
+        
+        /* 右下角优雅水印/提示（可选，不干扰模型） */
+        .info-watermark {
+            position: fixed;
+            bottom: 16px;
+            right: 20px;
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.5);
+            background: rgba(0,0,0,0.3);
+            padding: 4px 12px;
+            border-radius: 30px;
+            backdrop-filter: blur(4px);
+            pointer-events: none;
+            font-family: monospace;
+            z-index: 10;
+        }
+    </style>
+
+
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+
+    <!-- Live2D 核心库 (Cubism SDK for Web) -->
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <!-- PixiJS v6 渲染引擎 -->
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <!-- pixi-live2d-display 插件，让Pixi完美加载与展示Live2D模型 -->
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+</head>
+<body>
+
+    <!-- 仅保留Live2D容器，右侧遮挡盒子已完全移除 -->
+    <div id="live2d-container">
+        <canvas id="live2d-canvas"></canvas>
+    </div>
+
+    <!-- 优雅加载状态提示，模型加载完成后自动淡出消失 -->
+    <div id="loadingTip" class="loading-tip">✨ 正在召唤看板娘，请稍候... ✨</div>
+    <div class="info-watermark">Live2D | 屏幕中央 · 沉浸展示</div>
+
+    <script>
+        (function() {
+            // ----------------------------- 1. DOM 元素绑定 ---------------------------------
+            const canvas = document.getElementById('live2d-canvas');
+            const container = document.getElementById('live2d-container');
+            const loadingTip = document.getElementById('loadingTip');
+
+            // 可选模型: 经典Shizuku（开源可商用测试模型），优雅可靠
+            // 模型地址保证跨域可用，且自带动作与表情 (此处仅展示，不做交互动作)
+            // const MODEL_URL = "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display/test/assets/shizuku/shizuku.model.json";
+            const MODEL_URL = "static\\live2d\\Roxy\\Roxy_V1.model3.json";
+            
+            // 全局模型引用与原始尺寸（用于自适应缩放）
+            let live2dModel = null;
+            let modelOriginalWidth = 1;   // 模型原始宽(px)
+            let modelOriginalHeight = 1;   // 模型原始高(px)
+            let app = null;
+            let resizeObserver = null;
+            let isModelReady = false;
+
+            // ----------------------------- 2. 初始化 Pixi 应用 (透明背景，全屏自适应) -------------
+            function initPixiApp() {
+                // 配置Pixi应用：透明背景，让css背景图透出，同时抗锯齿优化
+                app = new PIXI.Application({
+                    view: canvas,
+                    autoStart: true,
+                    transparent: true,          // 透明背景，露出body背景图
+                    antialias: true,
+                    resolution: window.devicePixelRatio || 1,
+                    resizeTo: container,        // 自动跟随容器尺寸变化，完美响应式
+                });
+                
+                // 可选：启动渲染循环优化，但默认自动启动即可
+                console.log("✅ Pixi应用初始化完成，画布尺寸自适应容器");
+                
+                // 监听容器尺寸变化（特别是窗口resize），重新调整模型位置与缩放
+                window.addEventListener('resize', () => {
+                    if (live2dModel && isModelReady) {
+                        centerAndScaleModel();
+                    }
+                });
+                
+                // 额外监听窗口旋转/设备方向变化 (移动端友好)
+                window.addEventListener('orientationchange', () => {
+                    setTimeout(() => {
+                        if (live2dModel && isModelReady) centerAndScaleModel();
+                    }, 30);
+                });
+            }
+            
+            // ----------------------------- 3. 模型居中与缩放核心算法 ---------------------------
+            // 使模型在画布中完美居中，比例适配，留出适当边缘呼吸感（最大占比80%，防止溢出且美观）
+            function centerAndScaleModel() {
+                if (!live2dModel || !app || !app.renderer) return;
+                
+                // 获取当前画布的实际像素尺寸 (Pixi渲染器大小)
+                const canvasWidth = app.renderer.width;
+                const canvasHeight = app.renderer.height;
+                
+                if (canvasWidth === 0 || canvasHeight === 0) return;
+                if (modelOriginalWidth <= 0 || modelOriginalHeight <= 0) return;
+                
+                // 理想情况下模型占据画布的比例 (0.75 ~ 0.85 较为舒适，这里用0.8)
+                const maxOccupancyRatio = 0.78;
+                
+                // 计算宽高各自需要的缩放比例，取较小值以保证模型完整显示不溢出
+                const scaleX = (canvasWidth * maxOccupancyRatio) / modelOriginalWidth;
+                const scaleY = (canvasHeight * maxOccupancyRatio) / modelOriginalHeight;
+                let finalScale = Math.min(scaleX, scaleY);
+                
+                // 限制最大最小缩放，避免极小屏幕下模型太微小或极大屏幕下过于巨大
+                finalScale = Math.min(finalScale, 2.2);
+                finalScale = Math.max(finalScale, 0.45);
+                
+                // 应用缩放 (模型原始锚点将设在中心，因此位置基于中心坐标)
+                live2dModel.scale.set(finalScale, finalScale);
+                
+                // 将模型原点定位于画布正中心 (锚点已经是(0.5,0.5)，坐标即为画布中心)
+                live2dModel.x = canvasWidth / 2;
+                live2dModel.y = canvasHeight / 2;
+                
+                // 可选：轻微根据模型自身高度微调垂直偏移 (部分模型重心视觉微调，让表情更自然)
+                // 完全不偏移也可以，为了精确视觉，可增加极小的偏移矫正（针对Shizuku无需偏移）
+                // 保持纯净居中即可。
+                
+                // 调试辅助 (可取消注释查看定位信息)
+                // console.log(`模型居中: 画布(${canvasWidth},${canvasHeight}) 缩放=${finalScale.toFixed(3)} 位置(${live2dModel.x},${live2dModel.y})`);
+            }
+            
+            // ----------------------------- 4. 加载 Live2D 模型并挂载到舞台 --------------------
+            async function loadLive2DModel() {
+                try {
+                    // 使用 pixi-live2d-display 提供的加载方法
+                    // 注意: 需要保证 PIXI.live2d 命名空间存在 (CDN已挂载)
+                    if (!PIXI.live2d || typeof PIXI.live2d.Live2DModel.from !== 'function') {
+                        throw new Error("pixi-live2d-display 未正确加载，请检查网络或CDN");
+                    }
+                    
+                    // 加载模型 (异步返回可交互的 Live2D 对象)
+                    live2dModel = await PIXI.live2d.Live2DModel.from(MODEL_URL);
+                    
+                    // 获取模型原始尺寸（未缩放前的宽高，用于后续自适应）
+                    // 模型加载完成后，width/height 即为固有尺寸
+                    modelOriginalWidth = live2dModel.width;
+                    modelOriginalHeight = live2dModel.height;
+                    
+                    if (!modelOriginalWidth || !modelOriginalHeight || modelOriginalWidth <= 0) {
+                        // 容错：有些模型可能尺寸属性延迟，但一般立即生效，此处兜底使用近似值
+                        console.warn("模型原始尺寸获取异常，使用后备比例");
+                        modelOriginalWidth = modelOriginalWidth || 400;
+                        modelOriginalHeight = modelOriginalHeight || 500;
+                    }
+                    
+                    // 重要: 设置模型锚点为中心 (0.5, 0.5)，这样位置控制直接对应模型中心点
+                    live2dModel.anchor.set(0.5, 0.5);
+                    
+                    // 将模型添加到 Pixi 舞台
+                    app.stage.addChild(live2dModel);
+                    
+                    // 标记模型准备就绪
+                    isModelReady = true;
+                    
+                    // 初次计算位置与缩放 (让模型立即居中)
+                    centerAndScaleModel();
+                    
+                    // 隐藏加载提示，显示成功状态，渐隐消失
+                    if (loadingTip) {
+                        loadingTip.style.opacity = '0';
+                        setTimeout(() => {
+                            if (loadingTip) loadingTip.style.display = 'none';
+                        }, 500);
+                    }
+                    
+                    console.log("🎉 Live2D 模型加载成功，已置于屏幕正中央！模型信息:", {
+                        原始尺寸: `${modelOriginalWidth} x ${modelOriginalHeight}`,
+                        缩放模式: "等比居中，最大占比78%"
+                    });
+                    
+                    // 可选：添加简单呼吸感微动画 (让模型更有灵气，非必须，但提升体验)
+                    // 小幅度上下浮动（不干扰交互）-> 轻量 idle 动画
+                    let time = 0;
+                    let breathAnimation = null;
+                    
+                    function gentleFloat() {
+                        if (!live2dModel || !isModelReady) return;
+                        // 轻微上下浮动 ±3px，周期3秒，增强生动感 (不会破坏居中感)
+                        time += 0.018;
+                        const offsetY = Math.sin(time) * 2.2;
+                        // 注意不要覆盖居中位置的基础偏移，我们在原居中 y 坐标上叠加微动
+                        // 但之前 centerAndScaleModel 设置了 live2dModel.y = canvasHeight/2 需要保留基准。
+                        // 重新获取当前基准中心坐标（随窗口变化更新）
+                        if (app && app.renderer) {
+                            const baseY = app.renderer.height / 2;
+                            live2dModel.y = baseY + offsetY;
+                            // 确保 x 始终保持绝对居中 (不受动画影响)
+                            live2dModel.x = app.renderer.width / 2;
+                        }
+                        requestAnimationFrame(gentleFloat);
+                    }
+                    
+                    // 启动优雅浮动 (可选，如果觉得动画影响体验可注释，但保留增加灵动性)
+                    // 为了防止与 resize 时的位置覆盖冲突，在浮动中不断重新同步中心x和微调y
+                    // 注意：resize 时依然会调用 centerAndScaleModel 重置位置，短暂重置后动画会继续微调，体验丝滑
+                    gentleFloat();
+                    
+                } catch (error) {
+                    console.error("❌ Live2D 模型加载失败:", error);
+                    if (loadingTip) {
+                        loadingTip.innerText = "⚠️ 模型加载失败，请检查网络或刷新页面重试";
+                        loadingTip.style.backgroundColor = "rgba(180, 50, 50, 0.7)";
+                        loadingTip.style.color = "white";
+                        setTimeout(() => {
+                            if (loadingTip) loadingTip.style.opacity = '0.8';
+                        }, 100);
+                    }
+                    // 降级处理: 显示一个简单的友好提示画布背景上，但不影响整体美观
+                    const fallbackText = new PIXI.Text("Live2D 模型暂时不可用\n请稍后刷新", {
+                        fontFamily: 'Arial',
+                        fontSize: 24,
+                        fill: 0xffffff,
+                        align: 'center',
+                        stroke: '#000000',
+                        strokeThickness: 2
+                    });
+                    fallbackText.anchor.set(0.5);
+                    fallbackText.x = (app?.renderer?.width || window.innerWidth) / 2;
+                    fallbackText.y = (app?.renderer?.height || window.innerHeight) / 2;
+                    if (app && app.stage) app.stage.addChild(fallbackText);
+                }
+            }
+            
+            // ----------------------------- 5. 辅助：首屏加载后，确保模型完美居中（额外保险）-----
+            function ensurePerfectCentering() {
+                if (live2dModel && isModelReady && app) {
+                    centerAndScaleModel();
+                }
+            }
+            
+            // 监听页面加载完成以及所有资源就绪后再次校准（应对某些字体/图片延迟导致的尺寸重排）
+            window.addEventListener('load', () => {
+                setTimeout(() => {
+                    ensurePerfectCentering();
+                }, 100);
+            });
+            
+            // 使用 ResizeObserver 监听容器尺寸变化（更精准，比窗口resize更全面）
+            if (window.ResizeObserver) {
+                resizeObserver = new ResizeObserver(() => {
+                    if (live2dModel && isModelReady) {
+                        centerAndScaleModel();
+                    }
+                });
+                if (container) {
+                    resizeObserver.observe(container);
+                }
+            }
+            
+            // ----------------------------- 6. 启动整个应用 -----------------------------------
+            function bootstrap() {
+                initPixiApp();          // 初始化 Pixi 环境
+                loadLive2DModel();      // 加载模型并自动居中
+            }
+            
+            bootstrap();
+            
+            // 暴露一个全局手动矫正方法，以备开发调试 (可选)
+            window.__recenterLive2D = function() {
+                if (live2dModel && isModelReady) centerAndScaleModel();
+                console.log("手动触发模型重新居中");
+            };
+        })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN" style="height:100%;">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Live2D 核心展示</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;   /* 禁止滚动条，确保无多余空白 */
+            background: transparent;  /* 透明，让 Gradio 背景透出 */
+        }
+        #live2d-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #live2d-canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            outline: none;
+        }
+        /* 加载提示（优雅淡出） */
+        .loading-tip {
+            position: fixed;
+            bottom: 16px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            pointer-events: none;
+            font-size: 12px;
+            color: rgba(255,255,255,0.7);
+            background: rgba(0,0,0,0.5);
+            backdrop-filter: blur(6px);
+            width: fit-content;
+            margin: 0 auto;
+            padding: 4px 16px;
+            border-radius: 30px;
+            z-index: 10;
+            transition: opacity 0.3s;
+            font-family: monospace;
+        }
+    </style>
+    <!-- 依赖库（使用 CDN，确保网络通畅） -->
+
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+
+
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+</head>
+<body>
+    <div id="live2d-container">
+        <canvas id="live2d-canvas"></canvas>
+    </div>
+    <div id="loadingTip" class="loading-tip">✨ 加载模型中，请稍候... ✨</div>
+
+    <script>
+        (function() {
+            // =========================================================
+            // 请修改为您的本地模型路径（相对于 Gradio 运行目录或绝对路径）
+            // 例如: './models/Hiyori/hiyori.model3.json'
+            // 测试时可以使用下面的 CDN 模型（保证显示正常）
+            // =========================================================
+            const LOCAL_MODEL_PATH = "static\\live2d\\Roxy\\Roxy_V1.model3.json";  // ⚠️ 替换为您的模型
+            
+            // 如果本地模型暂时没有，可以取消注释下面一行来使用测试模型（保证能看到全身）
+            // const LOCAL_MODEL_PATH = "https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display/test/assets/shizuku/shizuku.model.json";
+            
+            // ---------- 以下为引擎代码，无需修改 ----------
+            const container = document.getElementById('live2d-container');
+            const canvas = document.getElementById('live2d-canvas');
+            const loadingTip = document.getElementById('loadingTip');
+            
+            let app = null;
+            let live2dModel = null;
+            let modelWidth = 400, modelHeight = 500;
+            let isModelReady = false;
+            let resizeObserver = null;
+            
+            // 初始化 Pixi 应用（透明背景，自适应容器）
+            function initPixi() {
+                app = new PIXI.Application({
+                    view: canvas,
+                    autoStart: true,
+                    transparent: true,
+                    antialias: true,
+                    resizeTo: container   // 关键：自动匹配父容器尺寸
+                });
+                console.log("[Live2D] Pixi 初始化完成");
+            }
+            
+            // 核心缩放与居中算法：确保模型完整显示，不裁切
+            function centerAndScale() {
+                if (!live2dModel || !app || !isModelReady) return;
+                const w = app.renderer.width;
+                const h = app.renderer.height;
+                if (w === 0 || h === 0) return;
+                
+                // 模型最大占容器宽高的 70% (可调整 0.6~0.75 让模型完整显示)
+                const maxRatio = 0.70;
+                const scaleX = (w * maxRatio) / modelWidth;
+                const scaleY = (h * maxRatio) / modelHeight;
+                const scale = Math.min(scaleX, scaleY, 2.0); // 限制最大缩放倍数
+                
+                live2dModel.scale.set(scale, scale);
+                live2dModel.x = w / 2;
+                live2dModel.y = h / 2;
+                // 调试信息（可取消注释查看）
+                // console.log(`尺寸: ${w}x${h}, 缩放: ${scale.toFixed(3)}`);
+            }
+            
+            // 加载模型
+            async function loadModel() {
+                if (!PIXI.live2d) {
+                    console.error("pixi-live2d-display 未加载");
+                    if(loadingTip) loadingTip.innerText = "插件加载失败，请刷新页面";
+                    return;
+                }
+                try {
+                    live2dModel = await PIXI.live2d.Live2DModel.from(LOCAL_MODEL_PATH);
+                    // 获取模型原始尺寸
+                    modelWidth = live2dModel.width || 400;
+                    modelHeight = live2dModel.height || 500;
+                    // 设置锚点为中心
+                    live2dModel.anchor.set(0.5, 0.5);
+                    app.stage.addChild(live2dModel);
+                    isModelReady = true;
+                    centerAndScale();
+                    
+                    if(loadingTip) {
+                        loadingTip.style.opacity = '0';
+                        setTimeout(() => loadingTip.style.display = 'none', 500);
+                    }
+                    console.log("✅ Live2D 模型加载成功");
+                } catch(e) {
+                    console.error("模型加载失败", e);
+                    if(loadingTip) {
+                        loadingTip.innerText = "模型加载失败，请检查路径";
+                        loadingTip.style.backgroundColor = "rgba(200,60,60,0.8)";
+                    }
+                }
+            }
+            
+            // 监听容器尺寸变化（Gradio 窗口调整、侧边栏折叠等）
+            function observeResize() {
+                if (window.ResizeObserver) {
+                    resizeObserver = new ResizeObserver(() => {
+                        if (isModelReady) centerAndScale();
+                    });
+                    resizeObserver.observe(container);
+                }
+                window.addEventListener('resize', () => {
+                    if (isModelReady) setTimeout(centerAndScale, 30);
+                });
+            }
+            
+            // 启动
+            initPixi();
+            observeResize();
+            loadModel();
+            
+            // 额外保险：每 1.5 秒检查一次，确保模型始终居中（对 Gradio 动态高度变化友好）
+            setInterval(() => {
+                if (isModelReady && app && app.renderer) {
+                    const curW = app.renderer.width, curH = app.renderer.height;
+                    if (curW !== container.clientWidth || curH !== container.clientHeight) {
+                        app.renderer.resize(container.clientWidth, container.clientHeight);
+                        centerAndScale();
+                    }
+                }
+            }, 1500);
+        })();
+    </script>
+</body>
+</html>

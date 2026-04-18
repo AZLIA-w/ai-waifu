@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Live2D 展示</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-image: url('./images/background.png');
+            background-size: cover;
+            font-family: sans-serif;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #live2d-container {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #live2d-canvas {
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+    <!-- Live2D 依赖库 -->
+
+    <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.2/dist/browser/pixi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display/dist/index.min.js"></script>
+
+</head>
+<body>
+    <div id="live2d-container">
+        <canvas id="live2d-canvas"></canvas>
+    </div>
+
+    <script>
+        // Live2D 模型初始化
+        const canvas = document.getElementById('live2d-canvas');
+        const app = new PIXI.Application({
+            view: canvas,
+            autoStart: true,
+            transparent: true,
+            resizeTo: document.getElementById('live2d-container')
+        });
+
+        // 模型路径（请根据实际位置修改）
+        const modelUrl = "static\\live2d\\Roxy\\Roxy_V1.model3.json";
+        let currentModel;
+
+        async function initLive2D() {
+            try {
+                currentModel = await PIXI.live2d.Live2DModel.from(modelUrl);
+                app.stage.addChild(currentModel);
+                
+                // 调整模型大小和位置居中
+                const scaleX = window.innerWidth * 0.7 / currentModel.width;
+                const scaleY = window.innerHeight / currentModel.height;
+                currentModel.scale.set(Math.min(scaleX, scaleY) * 0.8);
+                currentModel.anchor.set(0.5, 0.5);
+                currentModel.x = window.innerWidth * 0.5;
+                currentModel.y = window.innerHeight * 0.5;
+                
+                console.log("Live2D 模型加载成功！");
+            } catch (e) {
+                console.error("Live2D 加载失败:", e);
+            }
+        }
+
+        initLive2D();
+
+        // 可选：窗口大小改变时重新调整模型位置
+        window.addEventListener('resize', () => {
+            if (currentModel) {
+                const scaleX = window.innerWidth * 0.7 / currentModel.width;
+                const scaleY = window.innerHeight / currentModel.height;
+                currentModel.scale.set(Math.min(scaleX, scaleY) * 0.8);
+                currentModel.x = window.innerWidth * 0.5;
+                currentModel.y = window.innerHeight * 0.5;
+            }
+        });
+    </script>
+</body>
+</html>
