@@ -103,11 +103,13 @@
     </div>
 
     <!-- 主区域：Live2D 背景 + 底部控制栏 -->
-    <div class="main-area">
+    <div class="main-area" >
       <!-- Live2D 容器（全屏背景） -->
       <div class="live2d-wrapper">
         <iframe src="http://127.0.0.1:8000" title="Live2D Model" class="live2d-iframe"></iframe>
         
+        <div style="background-image: url('./assets/live2d-background.jpg')"></div>
+
         <!-- 字幕浮层（参考图中间的文字气泡） -->
         <div class="subtitle-overlay" v-if="lastAssistantMessage">
           <p>{{ lastAssistantMessage }}</p>
@@ -195,6 +197,9 @@
 <script setup>
 import { ref, onMounted, nextTick, watch, computed } from 'vue'
 
+import { useStreamingAudio } from './composables/useStreamingAudio'  // 👈 正确导入
+// import Live2DView from './components/Live2DView.vue'  // 如果你单独拆分了组件
+
 // 状态
 const selectedVoice = ref('Roxy')
 const useWeather = ref(true)
@@ -219,6 +224,9 @@ const voiceMap = {
   'gpt-sovits': ['Roxy', 'voice_1', 'voice_2', 'voice_3'],
   'edge-tts': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)']
 }
+
+// Live2DView.vue (关键逻辑)
+const { volume } = useStreamingAudio()
 
 let socket = null
 
@@ -328,6 +336,14 @@ watch(ttsEngine, (newEngine) => {
   }
 }, { immediate: true })
 
+
+// 监听音量变化，驱动Live2D嘴型
+watch(volume, (newVolume) => {
+  if (model.value) {
+    // ParamMouthOpenY 是 Live2D 标准参数，范围通常是 0-1
+    model.value.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', newVolume)
+  }
+})
 </script>
 
 <style scoped>

@@ -14,6 +14,12 @@ from fastapi.templating import Jinja2Templates
 from fastapi.requests import Request
 from pathlib import Path
 
+# for sreaming TTS
+from for_stream.sentence_divider import SentenceDivider
+from for_stream.tts_streaming import StreamingTTSHandler
+
+
+
 # 定义路径
 BASE_DIR = Path(__file__).resolve().parent # 指向项目根目录
 STATIC_DIR = BASE_DIR / "static"
@@ -207,6 +213,23 @@ async def read_root(request: Request):
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     print("✅ 客户端已连接")
+
+    # 初始化处理器
+    tts_handler = StreamingTTSHandler(voice="zh-CN-XiaoxiaoNeural")
+    
+    # 定义发送回调函数
+    async def send_audio_chunk(chunk: bytes):
+        if chunk == b"__END__":
+            # 发送音频块结束标记
+            await websocket.send_text(json.dumps({"type": "audio_end"}))
+        else:
+            # 发送音频数据块
+            await websocket.send_bytes(chunk)
+    
+    # 启动TTS工作协程
+    tts_handler.start_worker(send_audio_chunk)
+
+
     try:
         while True:
             data = await websocket.receive_text()
@@ -218,17 +241,61 @@ async def websocket_endpoint(websocket: WebSocket):
             # 1. MCP 文本回复
             reply_text = call_mcp_service(user_message)
 
-            # 2. 根据引擎生成 TTS 音频
-            audio_bytes = await generate_tts_audio(tts_engine, reply_text, voice_name)
 
-            response = {
-                "type": "reply",
-                "text": reply_text,
-                "audio": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+            # 2. 根据引擎类型处理
+            if tts_engine == "edge-tts-streaming":
+                # 流式模式：使用句子分块器
+                divider = SentenceDivider()
+                
+                # 发送文本开始标记
+                await websocket.send_text(json.dumps({
+                    "type": "text_start",
+                    "full_text": reply_text
+                }))
+                
+                # 模拟流式输出（实际应该从LLM流式读取）
+                # 这里为了演示，按字符分块
+                accumulated = ""
+                for char in reply_text:
+                    accumulated += char
+                    sentence = divider.add_token(char)
+                    if sentence:
+                        # 发送句子给前端显示
+                        await websocket.send_text(json.dumps({
+                            "type": "sentence",
+                            "content": sentence
+                        }))
+                        # 添加到TTS队列
+                        tts_handler.add_sentence(sentence)
+                    await asyncio.sleep(0.02)  # 模拟打字效果
+                
+                # 处理剩余内容
+                remaining = divider.flush()
+                if remaining:
+                    await websocket.send_text(json.dumps({
+                        "type": "sentence",
+                        "content": remaining
+                    }))
+                    tts_handler.add_sentence(remaining)
+                
+                # 等待TTS队列处理完成
+                await tts_handler.sentence_queue.join()
+                
+            else:
+
+                # 3. 非流式音频生成（保持原有逻辑）
+                audio_bytes = await generate_tts_audio(tts_engine, reply_text, voice_name)
+
+                response = {
+                    "type": "reply",
+                    "text": reply_text,
+                    "audio": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
             }
             await websocket.send_text(json.dumps(response))
     except WebSocketDisconnect:
         print("🔌 客户端断开连接")
+    finally:
+        await tts_handler.stop_worker()
 
 if __name__ == "__main__":
     import uvicorn
