@@ -55,7 +55,7 @@
     <h3>🔊 TTS 引擎</h3>
     <select v-model="ttsEngine" class="voice-select">
       <option value="gpt-sovits">GPT-SoVITS (本地)</option>
-      <option value="edge-tts">Edge TTS (微软)</option>
+      <option value="edge-tts-streaming">Edge TTS (微软)</option>
     </select>
   </div>
 
@@ -87,13 +87,16 @@
           <div class="chat-messages" ref="chatContainer">
             <div v-for="(msg, idx) in messages" :key="idx" :class="['message', msg.role]">
               <div class="avatar" v-if="msg.role === 'assistant'">
-                <img src="https://cdn-icons-png.flaticon.com/512/4712/4712035.png" alt="AI" />
+                <img src="E:\VscodeProject\Try_vue\My_firstVue\assets\Neuro-sama_V3_preview.png" alt="AI" />
+                
+                <!-- <img src="https://cdn-icons-png.flaticon.com/512/4712/4712035.png" alt="AI" /> -->
               </div>
               <div class="bubble">{{ msg.content }}</div>
             </div>
             <div v-if="isLoading" class="message assistant">
               <div class="avatar">
-                <img src="https://cdn-icons-png.flaticon.com/512/4712/4712035.png" alt="AI" />
+                <!-- <img src="https://cdn-icons-png.flaticon.com/512/4712/4712035.png" alt="AI" /> -->
+                <img src="E:\VscodeProject\Try_vue\My_firstVue\assets\Neuro-sama_V3_preview.png" alt="AI" />
               </div>
               <div class="bubble typing">正在思考中...</div>
             </div>
@@ -105,10 +108,11 @@
     <!-- 主区域：Live2D 背景 + 底部控制栏 -->
     <div class="main-area" >
       <!-- Live2D 容器（全屏背景） -->
-      <div class="live2d-wrapper">
-        <iframe src="http://127.0.0.1:8000" title="Live2D Model" class="live2d-iframe"></iframe>
-        
-        <div style="background-image: url('./assets/live2d-background.jpg')"></div>
+      <div class="live2d-wrapper" :style="{ backgroundImage: `url(${backgroundImage})` }">
+        <!-- <iframe src="http://127.0.0.1:8000" title="Live2D Model" class="live2d-iframe"></iframe> -->
+        <!-- 使用我们封装的组件 -->
+        <Live2DView ref="live2dViewRef" />
+        <!-- <div style="background-image: url('./assets/live2d-background.jpg')"></div> -->
 
         <!-- 字幕浮层（参考图中间的文字气泡） -->
         <div class="subtitle-overlay" v-if="lastAssistantMessage">
@@ -197,9 +201,11 @@
 <script setup>
 import { ref, onMounted, nextTick, watch, computed } from 'vue'
 
-import { useStreamingAudio } from './composables/useStreamingAudio'  // 👈 正确导入
-// import Live2DView from './components/Live2DView.vue'  // 如果你单独拆分了组件
+// import { useStreamingAudio } from './composables/useStreamingAudio'  // 👈 正确导入
+import Live2DView from './components/Live2DView.vue'; // 如果你单独拆分了组件
+import { useStreamingAudio } from './composables/useStreamingAudio';
 
+import backgroundImage from 'E:\\VscodeProject\\Try_vue\\My_firstVue\\assets\\live2d-background.png'
 // 状态
 const selectedVoice = ref('Roxy')
 const useWeather = ref(true)
@@ -222,11 +228,13 @@ const voiceOptions = ref([])
 // 定义引擎对应的音色列表
 const voiceMap = {
   'gpt-sovits': ['Roxy', 'voice_1', 'voice_2', 'voice_3'],
-  'edge-tts': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)']
+  'edge-tts-streaming': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)']
 }
+// live2d响应式变量
+const live2dViewRef = ref(null); // 获取组件实例的引用
 
-// Live2DView.vue (关键逻辑)
-const { volume } = useStreamingAudio()
+// --- 集成你的音频处理逻辑 ---
+const { volume, playAudioChunk, initAudio } = useStreamingAudio();
 
 let socket = null
 
@@ -243,27 +251,100 @@ const connectWebSocket = () => {
     console.log('✅ WebSocket 已连接')
     isConnected.value = true
   }
+// onmessage_version1:
+  // socket.onmessage = (event) => {
+  //   try {
+  //     const data = JSON.parse(event.data)
+  //     if (data.type === 'reply') {
+  //       messages.value.push({ role: 'assistant', content: data.text })
+  //       if (data.audio) {
+  //         const blob = base64ToBlob(data.audio, 'audio/wav')
+  //         const url = URL.createObjectURL(blob)
+  //         audioPlayer.value.src = url
+  //         audioPlayer.value.load()
+  //         audioPlayer.value.play().catch(e => console.warn('自动播放被阻止，点击播放器即可'))
+  //       }
+  //     }
+  //   } catch (e) {
+  //     console.error('解析 WebSocket 消息失败', e)
+  //   } finally {
+  //     isLoading.value = false
+  //     scrollToBottom()
+  //   }
+  // }
 
-  socket.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data)
-      if (data.type === 'reply') {
-        messages.value.push({ role: 'assistant', content: data.text })
-        if (data.audio) {
-          const blob = base64ToBlob(data.audio, 'audio/wav')
-          const url = URL.createObjectURL(blob)
-          audioPlayer.value.src = url
-          audioPlayer.value.load()
-          audioPlayer.value.play().catch(e => console.warn('自动播放被阻止，点击播放器即可'))
-        }
-      }
-    } catch (e) {
-      console.error('解析 WebSocket 消息失败', e)
-    } finally {
-      isLoading.value = false
-      scrollToBottom()
+// onmessage_version2:
+// 二进制流无法直接通过 JSON 解析，所以后端需要区分文本消息和音频数据，前端也要相应处理。以下是一个示例实现：
+//   socket.onmessage = (event) => {
+//   const data = JSON.parse(event.data)
+
+//   if (data.type === 'reply') {
+//     // 非流式（GPT-SoVITS）
+//     messages.value.push({ role: 'assistant', content: data.text })
+//     if (data.audio) {
+//       const blob = base64ToBlob(data.audio, 'audio/wav')
+//       const url = URL.createObjectURL(blob)
+//       audioPlayer.value.src = url
+//       audioPlayer.value.play()
+//     }
+//   } 
+//   else if (data.type === 'text_start') {
+//     // 流式开始
+//     messages.value.push({ role: 'assistant', content: '' }) // 占位
+//   } 
+//   else if (data.type === 'sentence') {
+//     // 流式打字效果（实时追加）
+//     const lastMsg = messages.value[messages.value.length - 1]
+//     if (lastMsg && lastMsg.role === 'assistant') {
+//       lastMsg.content += data.content
+//       scrollToBottom()
+//     }
+//   } 
+//   else if (data.type === 'audio_end') {
+//     // 流式音频结束（可在此触发一次性播放）
+//     isLoading.value = false
+//   }
+
+//   scrollToBottom()
+// }
+
+// onmessage_version3:
+socket.onmessage = async (event) => {
+
+  // ✅ 如果是二进制（音频chunk）
+  if (event.data instanceof Blob) {
+    const arrayBuffer = await event.data.arrayBuffer()
+    playAudioChunk(arrayBuffer)  // 👈 关键
+    return
+  }
+
+  const data = JSON.parse(event.data)
+
+  if (data.type === 'text_start') {
+    // 移除加载提示，准备接收文本,防止二次出现bot头像
+    isLoading.value = false
+    messages.value.push({ role: 'assistant', content: '' })
+  } 
+  else if (data.type === 'sentence') {
+    const lastMsg = messages.value[messages.value.length - 1]
+    if (lastMsg && lastMsg.role === 'assistant') {
+      lastMsg.content += data.content
+    }else {
+      // 万一没有占位消息，就新建一个
+      messages.value.push({ role: 'assistant', content: data.content })
+    }
+
+  } 
+  else if (data.type === 'end') {
+    isLoading.value = false   // ✅ 修复卡死
+    // 可选：如果最后一条消息为空（模型没输出任何内容），则删除
+    const lastMsg = messages.value[messages.value.length - 1]
+    if (lastMsg && lastMsg.role === 'assistant' && lastMsg.content === '') {
+      messages.value.pop()
     }
   }
+}
+
 
   socket.onclose = () => {
     console.log('🔌 WebSocket 已断开，3秒后尝试重连...')
@@ -336,14 +417,13 @@ watch(ttsEngine, (newEngine) => {
   }
 }, { immediate: true })
 
-
-// 监听音量变化，驱动Live2D嘴型
+// 监听音量变化，驱动 Live2D 嘴型
+// 假设你的 useStreamingAudio 返回的 volume 是一个 ref，范围在 0-1
 watch(volume, (newVolume) => {
-  if (model.value) {
-    // ParamMouthOpenY 是 Live2D 标准参数，范围通常是 0-1
-    model.value.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', newVolume)
-  }
-})
+  // 当音量变化时，调用 Live2DView 组件暴露的 setMouthOpen 方法
+  live2dViewRef.value?.setMouthOpen(newVolume);
+});
+
 </script>
 
 <style scoped>
@@ -538,10 +618,13 @@ body {
 }
 
 .live2d-wrapper {
-  flex: 1;
-  position: relative;
-  overflow: hidden;
-  background: #0c0c0e;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
 }
 
 .live2d-iframe {

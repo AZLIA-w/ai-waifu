@@ -17,11 +17,11 @@ from pathlib import Path
 # for sreaming TTS
 from for_stream.sentence_divider import SentenceDivider
 from for_stream.tts_streaming import StreamingTTSHandler
-
+from fastapi.responses import StreamingResponse
 
 
 # 定义路径
-BASE_DIR = Path(__file__).resolve().parent # 指向项目根目录
+BASE_DIR = Path(__file__).resolve().parent  # 指向项目根目录
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 
@@ -42,6 +42,7 @@ app.add_middleware(
 
 GPT_SOVITS_URL = "http://127.0.0.1:9880/tts"
 MCP_HTTP_URL = "http://localhost:8002/chat"
+# MCP_HTTP_URL_stream = "http://localhost:8002/chat_stream"
 
 VOICE_CONFIG = {
     "Roxy": {
@@ -109,15 +110,27 @@ TTS_ENGINES = {
 VOICE_CONFIG = TTS_ENGINES["gpt-sovits"]["voices"]
 
 
-
+# 非流式方式，gptsovits
 def call_mcp_service(message: str) -> str:
     """调用 MCP HTTP 服务，返回文本回复"""
     try:
+        print("怎么跑的是非流式？！我前端传的是流式的edge-tts啊？我运行了")
         resp = requests.post(MCP_HTTP_URL, json={"query": message}, timeout=60)
         resp.raise_for_status()
         return resp.json()["reply"]
     except Exception as e:
         return f"调用 MCP 服务失败：{str(e)}"
+
+async def call_mcp_stream(message: str):
+    import httpx
+    print("跑的是流式的edge-tts啊？我运行了")
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("POST", MCP_HTTP_URL.replace("/chat", "/chat_stream"), json={"query": message}) as resp:
+        # async with client.stream("POST", MCP_HTTP_URL_stream, json={"query": message}) as resp:
+            
+            async for chunk in resp.aiter_text():
+                yield chunk
+
 
 def call_gpt_sovits(text: str, voice_name: str) -> bytes | None:
     """调用 GPT-SoVITS API，返回 WAV 音频二进制数据"""
@@ -162,6 +175,8 @@ def call_gpt_sovits(text: str, voice_name: str) -> bytes | None:
 
 # ========== Edge TTS 示例函数 ==========
 # 需要安装 edge-tts： pip install edge-tts
+
+
 async def call_edge_tts(text: str, voice_name: str) -> bytes | None:
     try:
         import edge_tts
@@ -179,6 +194,8 @@ async def call_edge_tts(text: str, voice_name: str) -> bytes | None:
         return None
 
 # ========== 统一的 TTS 分发器 ==========
+
+
 async def generate_tts_audio(engine: str, text: str, voice_display_name: str) -> bytes | None:
     if engine not in TTS_ENGINES:
         print(f"⚠️ 未知引擎 {engine}，回退到 gpt-sovits")
@@ -204,10 +221,12 @@ async def generate_tts_audio(engine: str, text: str, voice_display_name: str) ->
     else:
         return None
 
+
 @app.get("/")
 async def read_root(request: Request):
     """渲染主页"""
     return templates.TemplateResponse("index_Ver_4.html", {"request": request})
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
@@ -216,7 +235,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
     # 初始化处理器
     tts_handler = StreamingTTSHandler(voice="zh-CN-XiaoxiaoNeural")
-    
+
     # 定义发送回调函数
     async def send_audio_chunk(chunk: bytes):
         if chunk == b"__END__":
@@ -225,10 +244,9 @@ async def websocket_endpoint(websocket: WebSocket):
         else:
             # 发送音频数据块
             await websocket.send_bytes(chunk)
-    
+
     # 启动TTS工作协程
     tts_handler.start_worker(send_audio_chunk)
-
 
     try:
         while True:
@@ -238,38 +256,27 @@ async def websocket_endpoint(websocket: WebSocket):
             voice_name = req.get("voice", "Roxy")
             tts_engine = req.get("engine", "gpt-sovits")  # 新增引擎字段
 
-            # 1. MCP 文本回复
-            reply_text = call_mcp_service(user_message)
+            # reply_text = call_mcp_service(user_message)
 
-
-            # 2. 根据引擎类型处理
             if tts_engine == "edge-tts-streaming":
                 # 流式模式：使用句子分块器
-                divider = SentenceDivider()
-                
-                # 发送文本开始标记
+
                 await websocket.send_text(json.dumps({
-                    "type": "text_start",
-                    "full_text": reply_text
+                    "type": "text_start"
                 }))
-                
-                # 模拟流式输出（实际应该从LLM流式读取）
-                # 这里为了演示，按字符分块
-                accumulated = ""
-                for char in reply_text:
-                    accumulated += char
-                    sentence = divider.add_token(char)
+
+                divider = SentenceDivider()
+
+                async for chunk in call_mcp_stream(user_message):
+                    sentence = divider.add_token(chunk)
+
                     if sentence:
-                        # 发送句子给前端显示
                         await websocket.send_text(json.dumps({
                             "type": "sentence",
                             "content": sentence
                         }))
-                        # 添加到TTS队列
                         tts_handler.add_sentence(sentence)
-                    await asyncio.sleep(0.02)  # 模拟打字效果
-                
-                # 处理剩余内容
+
                 remaining = divider.flush()
                 if remaining:
                     await websocket.send_text(json.dumps({
@@ -277,12 +284,16 @@ async def websocket_endpoint(websocket: WebSocket):
                         "content": remaining
                     }))
                     tts_handler.add_sentence(remaining)
-                
-                # 等待TTS队列处理完成
-                await tts_handler.sentence_queue.join()
-                
-            else:
 
+                await tts_handler.sentence_queue.join()
+
+                # ✅ 关键：告诉前端结束
+                await websocket.send_text(json.dumps({
+                    "type": "end"
+                }))
+
+            else:
+                reply_text = call_mcp_service(user_message)
                 # 3. 非流式音频生成（保持原有逻辑）
                 audio_bytes = await generate_tts_audio(tts_engine, reply_text, voice_name)
 
@@ -291,7 +302,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     "text": reply_text,
                     "audio": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
             }
-            await websocket.send_text(json.dumps(response))
+                await websocket.send_text(json.dumps(response))
     except WebSocketDisconnect:
         print("🔌 客户端断开连接")
     finally:
