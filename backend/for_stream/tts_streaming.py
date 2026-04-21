@@ -1,4 +1,4 @@
-# backend/tts_streaming.py
+# backend/for_stream/tts_streaming.py
 import asyncio
 import edge_tts
 import tempfile
@@ -13,71 +13,88 @@ class StreamingTTSHandler:
         self.is_running = False
 
     async def _tts_worker(self):
-        """后台工作协程，处理队列中的句子"""
         self.is_running = True
         print("🎙️ TTS 工作协程已启动")
         
         while self.is_running:
+            # 1. 安全地从队列获取句子
             try:
-                # 使用超时机制，避免永久阻塞
                 sentence = await asyncio.wait_for(
-                    self.sentence_queue.get(), 
+                    self.sentence_queue.get(),
                     timeout=0.5
                 )
-                
-                if sentence is None:  # 结束信号
-                    break
-                    
-                print(f"🔊 正在合成: {sentence[:30]}...")
-                
-                # 调用 edge-tts 生成音频
-                communicate = edge_tts.Communicate(sentence, self.voice)
-                
-                # 将音频数据保存到临时文件
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-                    tmp_path = tmp.name
-                
-                await communicate.save(tmp_path)
-                
-                # 读取音频文件并分块发送
-                with open(tmp_path, "rb") as f:
-                    audio_data = f.read()
-                
-                # 分块发送（例如每块4KB），模拟流式传输
-                chunk_size = 4096
-                for i in range(0, len(audio_data), chunk_size):
-                    chunk = audio_data[i:i+chunk_size]
-                    if self.send_chunk_callback:
-                        await self.send_chunk_callback(chunk)
-                    await asyncio.sleep(0.01)  # 微小延迟，避免网络拥塞
-                
-                # 发送结束标记
-                if self.send_chunk_callback:
-                    await self.send_chunk_callback(b"__END__")
-                
-                os.unlink(tmp_path)
-                self.sentence_queue.task_done()
-                
             except asyncio.TimeoutError:
-                # 队列为空，继续等待
                 continue
             except Exception as e:
+                print(f"❌ 队列获取异常: {e}")
+                continue
+
+            # 2. 处理句子（确保无论发生什么，最后都会调用 task_done）
+            try:
+                if sentence is None:      # 结束信号
+                    print("🎙️ 收到结束信号，退出工作协程")
+                    break
+
+                # 类型校验
+                if not isinstance(sentence, str):
+                    print(f"⚠️ 收到非字符串对象: {type(sentence)}，已跳过")
+                    continue
+
+                sentence = sentence.strip()
+                if not sentence:
+                    print("⏭️ 跳过空白句子")
+                    continue
+                if len(sentence) < 2:
+                    print(f"⏭️ 跳过过短句子: '{sentence}'")
+                    continue
+
+                # 执行合成与发送
+                await self._synthesize_and_send(sentence)
+
+            except Exception as e:
                 print(f"❌ TTS 处理出错: {e}")
-    
+            finally:
+                self.sentence_queue.task_done()   # 👈 唯一调用点
+
+        # 清理队列（防止残留）
+        while not self.sentence_queue.empty():
+            try:
+                self.sentence_queue.get_nowait()
+                self.sentence_queue.task_done()
+            except asyncio.QueueEmpty:
+                break
+        print("🎙️ TTS 工作协程已停止")
+
+    async def _synthesize_and_send(self, text: str):
+        """实际合成并发送音频块"""
+        print(f"🔊 正在合成: {text[:30]}...")
+        communicate = edge_tts.Communicate(text, self.voice)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
+            tmp_path = tmp.name
+        await communicate.save(tmp_path)
+
+        with open(tmp_path, "rb") as f:
+            audio_data = f.read()
+
+        chunk_size = 4096
+        for i in range(0, len(audio_data), chunk_size):
+            chunk = audio_data[i:i+chunk_size]
+            if self.send_chunk_callback:
+                await self.send_chunk_callback(chunk)
+            await asyncio.sleep(0.01)
+        if self.send_chunk_callback:
+            await self.send_chunk_callback(b"__END__")
+
+        os.unlink(tmp_path)
+
     def start_worker(self, send_callback: Callable[[bytes], Awaitable[None]]):
-        """启动后台工作协程"""
         self.send_chunk_callback = send_callback
         asyncio.create_task(self._tts_worker())
-    
+
     def add_sentence(self, sentence: str):
-        """向队列添加一个句子"""
         if sentence:
             self.sentence_queue.put_nowait(sentence)
-    
+
     async def stop_worker(self):
-        """停止工作协程"""
-        # 处理剩余内容
-        remaining = self.sentence_queue.get_nowait() if not self.sentence_queue.empty() else None
-        
         self.is_running = False
-        await self.sentence_queue.put(None)  # 发送结束信号
+        await self.sentence_queue.put(None)   # 发送结束信号

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>流式 TTS 音频测试</title>
+</head>
+<body>
+    <h2>Edge TTS 流式播放测试</h2>
+    <button id="connectBtn">连接并播放</button>
+    <div id="status"></div>
+    <audio id="audioPlayer" controls style="display: none;"></audio>
+
+    <script>
+        const statusDiv = document.getElementById('status');
+        const connectBtn = document.getElementById('connectBtn');
+        const audioPlayer = document.getElementById('audioPlayer');
+
+        let audioContext = null;
+        let audioChunks = [];
+
+        async function initAudioContext() {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume();
+            }
+        }
+
+        async function handleAudioChunk(chunk) {
+            await initAudioContext();
+            
+            // 检查是否为结束标记
+            const endMarker = new TextEncoder().encode('__END__');
+            if (chunk.length === endMarker.length && chunk.every((v, i) => v === endMarker[i])) {
+                // 收到结束标记，拼接并播放
+                if (audioChunks.length === 0) return;
+                
+                const fullBlob = new Blob(audioChunks, { type: 'audio/mp3' });
+                const arrayBuffer = await fullBlob.arrayBuffer();
+                try {
+                    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+                    const source = audioContext.createBufferSource();
+                    source.buffer = audioBuffer;
+                    source.connect(audioContext.destination);
+                    source.start();
+                    statusDiv.innerText = '正在播放...';
+                    source.onended = () => {
+                        statusDiv.innerText = '播放完成';
+                    };
+                } catch (e) {
+                    statusDiv.innerText = '解码失败: ' + e.message;
+                    console.error(e);
+                }
+                // 重置
+                audioChunks = [];
+            } else {
+                // 累积音频块
+                audioChunks.push(chunk);
+            }
+        }
+
+        connectBtn.addEventListener('click', async () => {
+            statusDiv.innerText = '连接中...';
+            audioChunks = [];
+            
+            const ws = new WebSocket('ws://localhost:8765');
+            ws.binaryType = 'arraybuffer';
+            
+            ws.onopen = () => {
+                statusDiv.innerText = '已连接，等待音频数据...';
+            };
+            
+            ws.onmessage = async (event) => {
+                if (event.data instanceof ArrayBuffer) {
+                    const chunk = new Uint8Array(event.data);
+                    await handleAudioChunk(chunk);
+                } else {
+                    console.log('收到文本消息:', event.data);
+                }
+            };
+            
+            ws.onerror = (err) => {
+                statusDiv.innerText = 'WebSocket 错误';
+                console.error(err);
+            };
+            
+            ws.onclose = () => {
+                statusDiv.innerText = '连接已关闭';
+            };
+        });
+    </script>
+</body>
+</html>

@@ -1,4 +1,3 @@
-// composables/useStreamingAudio.js
 import { ref } from 'vue'
 
 export function useStreamingAudio() {
@@ -6,57 +5,94 @@ export function useStreamingAudio() {
   const volume = ref(0)
   const isPlaying = ref(false)
   
-  // 初始化音频上下文
-  const initAudio = async () => {
-    audioContext.value = new (window.AudioContext || window.webkitAudioContext)()
-  }
+  // 累积当前句子的音频二进制块
+  let audioChunks = []
   
-  // 播放音频块
-  const playAudioChunk = async (chunk) => {
-    if (!audioContext.value) await initAudio()
+  // 播放队列：存放已解码待播放的 AudioBuffer
+  let pendingBuffers = []
+  
+  // 初始化音频上下文（需用户手势触发）
+  const initAudio = async () => {
+    if (!audioContext.value) {
+      audioContext.value = new (window.AudioContext || window.webkitAudioContext)()
+    }
+    if (audioContext.value.state === 'suspended') {
+      await audioContext.value.resume()
+    }
+  }
+
+  // 播放队列中的下一个音频
+  const playNext = () => {
+    if (pendingBuffers.length === 0) {
+      isPlaying.value = false
+      return
+    }
+    isPlaying.value = true
+    const buffer = pendingBuffers.shift()
+    const ctx = audioContext.value
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
     
-    // 解码音频数据
-    const audioBuffer = await audioContext.value.decodeAudioData(chunk.buffer)
-    
-    // 创建音频源
-    const source = audioContext.value.createBufferSource()
-    source.buffer = audioBuffer
-    
-    // 创建分析器节点用于计算音量
-    const analyser = audioContext.value.createAnalyser()
+    // 音量分析器
+    const analyser = ctx.createAnalyser()
     analyser.fftSize = 256
     const dataArray = new Uint8Array(analyser.frequencyBinCount)
-    
-    // 连接节点
     source.connect(analyser)
-    analyser.connect(audioContext.value.destination)
+    analyser.connect(ctx.destination)
     
-    // 开始播放
     source.start()
-    isPlaying.value = true
     
-    // 实时计算音量
+    // 音量更新循环
     const updateVolume = () => {
+      if (!isPlaying.value) return
       analyser.getByteFrequencyData(dataArray)
-      // 计算平均音量
       const sum = dataArray.reduce((a, b) => a + b, 0)
-      volume.value = sum / dataArray.length / 255 // 归一化到 0-1
-      
-      if (isPlaying.value) {
-        requestAnimationFrame(updateVolume)
-      }
+      volume.value = Math.min(sum / dataArray.length / 255, 1.0)
+      requestAnimationFrame(updateVolume)
     }
     updateVolume()
     
     source.onended = () => {
-      isPlaying.value = false
-      volume.value = 0
+      // 当前音频播放完毕，继续播下一个
+      playNext()
     }
   }
-  
+
+  // 处理接收到的音频数据块
+  const handleAudioChunk = async (chunk) => {
+    await initAudio()
+    
+    // 检查是否为结束标记
+    if (chunk === '__END__') {
+      if (audioChunks.length === 0) return
+      
+      // 拼接完整 MP3 文件
+      const fullBlob = new Blob(audioChunks, { type: 'audio/mp3' })
+      const arrayBuffer = await fullBlob.arrayBuffer()
+      
+      try {
+        const audioBuffer = await audioContext.value.decodeAudioData(arrayBuffer)
+        // 将解码后的 AudioBuffer 加入播放队列
+        pendingBuffers.push(audioBuffer)
+        // 如果当前没有正在播放的音频，启动播放
+        if (!isPlaying.value) {
+          playNext()
+        }
+      } catch (e) {
+        console.error('音频解码失败:', e)
+      }
+      
+      // 重置当前句子的累积数组
+      audioChunks = []
+    } else {
+      // 正常累积数据块
+      audioChunks.push(chunk)
+    }
+  }
+
   return {
     volume,
-    playAudioChunk,
+    handleAudioChunk,
     initAudio
   }
 }

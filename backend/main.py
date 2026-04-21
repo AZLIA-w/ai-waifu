@@ -236,15 +236,20 @@ async def websocket_endpoint(websocket: WebSocket):
     # 初始化处理器
     tts_handler = StreamingTTSHandler(voice="zh-CN-XiaoxiaoNeural")
 
-    # 定义发送回调函数
+    # 定义发送回调函数 abandoned: 回调将二进制 b"__END__" 转换成了 JSON 文本消息 {"type": "audio_end"} 
+    #   发送给前端。但前端并没有处理 audio_end 类型的事件，
+    #   因此音频块一直累积在内存中，从未触发解码播放，最终连接关闭时数据丢失。
+    # async def send_audio_chunk(chunk: bytes):
+    #     if chunk == b"__END__":
+    #         # 发送音频块结束标记
+    #         await websocket.send_text(json.dumps({"type": "audio_end"}))
+    #     else:
+    #         # 发送音频数据块
+    #         await websocket.send_bytes(chunk)
     async def send_audio_chunk(chunk: bytes):
-        if chunk == b"__END__":
-            # 发送音频块结束标记
-            await websocket.send_text(json.dumps({"type": "audio_end"}))
-        else:
-            # 发送音频数据块
-            await websocket.send_bytes(chunk)
-
+    # 统一发送二进制数据，包括结束标记 b"__END__"
+        await websocket.send_bytes(chunk)
+        
     # 启动TTS工作协程
     tts_handler.start_worker(send_audio_chunk)
 

@@ -234,7 +234,7 @@ const voiceMap = {
 const live2dViewRef = ref(null); // 获取组件实例的引用
 
 // --- 集成你的音频处理逻辑 ---
-const { volume, playAudioChunk, initAudio } = useStreamingAudio();
+const { volume, handleAudioChunk, initAudio } = useStreamingAudio()
 
 let socket = null
 
@@ -311,12 +311,26 @@ const connectWebSocket = () => {
 // onmessage_version3:
 socket.onmessage = async (event) => {
 
-  // ✅ 如果是二进制（音频chunk）
+  // ✅ 如果是二进制（音频chunk）abandoned，分块解码不可取
+  // if (event.data instanceof Blob) {
+  //   const arrayBuffer = await event.data.arrayBuffer()
+  //   playAudioChunk(arrayBuffer)  // 👈 关键
+  //   return
+  // }
   if (event.data instanceof Blob) {
     const arrayBuffer = await event.data.arrayBuffer()
-    playAudioChunk(arrayBuffer)  // 👈 关键
+    // 将 Blob 转为 Uint8Array 传给处理函数
+    const chunk = new Uint8Array(arrayBuffer)
+    // 检查是否为 "__END__" 字符串的 UTF-8 字节
+    const endMarker = new TextEncoder().encode('__END__')
+    if (chunk.length === endMarker.length && chunk.every((v, i) => v === endMarker[i])) {
+      handleAudioChunk('__END__')
+    } else {
+      handleAudioChunk(chunk)
+    }
     return
   }
+
 
   const data = JSON.parse(event.data)
 
