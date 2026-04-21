@@ -104,6 +104,16 @@ TTS_ENGINES = {
             "Xiaoyi (女)": "zh-CN-XiaoyiNeural",
             "Yunyang (男)": "zh-CN-YunyangNeural"
         }
+    },
+    "edge-tts-nonestreaming": {
+        "name": "Edge TTS 流式",
+        "handler": "edge_tts",
+        "voices": {
+            "Xiaoxiao (女)": "zh-CN-XiaoxiaoNeural",
+            "Yunxi (男)": "zh-CN-YunxiNeural",
+            "Xiaoyi (女)": "zh-CN-XiaoyiNeural",
+            "Yunyang (男)": "zh-CN-YunyangNeural"
+        }
     }
 }
 # ========== 音色配置（GPT-SoVITS 专用） ==========
@@ -174,7 +184,6 @@ def call_gpt_sovits(text: str, voice_name: str) -> bytes | None:
         return None
 
 # ========== Edge TTS 示例函数 ==========
-# 需要安装 edge-tts： pip install edge-tts
 
 
 async def call_edge_tts(text: str, voice_name: str) -> bytes | None:
@@ -204,6 +213,8 @@ async def generate_tts_audio(engine: str, text: str, voice_display_name: str) ->
     engine_conf = TTS_ENGINES[engine]
     handler = engine_conf["handler"]
     voices = engine_conf["voices"]
+    voice_key = None
+    print(f"🎤 引擎: {engine}, 显示音色: {voice_display_name}, 实际标识: {voice_key}")
 
     # 获取真正的音色标识
     if engine == "gpt-sovits":
@@ -213,6 +224,7 @@ async def generate_tts_audio(engine: str, text: str, voice_display_name: str) ->
         if not voice_key:
             print(f"❌ Edge TTS 音色映射失败: {voice_display_name}")
             return None
+    print(f"🎤 引擎: {engine}, 显示音色: {voice_display_name}, 实际标识: {voice_key}")
 
     if handler == "gpt_sovits":
         return call_gpt_sovits(text, voice_key)
@@ -220,6 +232,7 @@ async def generate_tts_audio(engine: str, text: str, voice_display_name: str) ->
         return await call_edge_tts(text, voice_key)
     else:
         return None
+    
 
 
 @app.get("/")
@@ -296,7 +309,39 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_text(json.dumps({
                     "type": "end"
                 }))
-
+            elif tts_engine == "edge-tts-nonestreaming":
+                await websocket.send_text(json.dumps({
+                    "type": "text_start"
+                }))
+                divider = SentenceDivider()
+                full_text = "" 
+                async for chunk in call_mcp_stream(user_message):
+                    sentence = divider.add_token(chunk)
+                    if sentence:
+                        full_text += sentence
+                        await websocket.send_text(json.dumps({
+                            "type": "sentence",
+                            "content": sentence
+                        }))
+                remaining = divider.flush()
+                if remaining:
+                    full_text += remaining
+                    await websocket.send_text(json.dumps({
+                        "type": "sentence",
+                        "content": remaining
+                    }))
+                    # 合成完整音频
+                    # voice_name 需映射到 edge-tts 内部名
+                audio_bytes = await generate_tts_audio(tts_engine, full_text, voice_name)
+                response = {
+                    "type": "reply",
+                    "text": full_text,
+                    "audio": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+                }
+                await websocket.send_text(json.dumps(response))
+                await websocket.send_text(json.dumps({
+                    "type": "end"  
+                }))
             else:
                 reply_text = call_mcp_service(user_message)
                 # 3. 非流式音频生成（保持原有逻辑）
@@ -306,7 +351,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     "type": "reply",
                     "text": reply_text,
                     "audio": base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
-            }
+                }
                 await websocket.send_text(json.dumps(response))
     except WebSocketDisconnect:
         print("🔌 客户端断开连接")

@@ -46,8 +46,13 @@ export function useStreamingAudio() {
     const updateVolume = () => {
       if (!isPlaying.value) return
       analyser.getByteFrequencyData(dataArray)
-      const sum = dataArray.reduce((a, b) => a + b, 0)
-      volume.value = Math.min(sum / dataArray.length / 255, 1.0)
+      const sum = dataArray.reduce((a, b) => a + b, 0);
+      let raw = sum/ dataArray.length / 255;
+      // 1. 非线性放大，让中小音量更明显
+      raw = Math.pow(raw, 0.7) 
+      if (!updateVolume.smoothVolume) updateVolume.smoothVolume = 0
+      updateVolume.smoothVolume += (raw - updateVolume.smoothVolume) * 0.2 // 平滑过渡
+      volume.value = updateVolume.smoothVolume
       requestAnimationFrame(updateVolume)
     }
     updateVolume()

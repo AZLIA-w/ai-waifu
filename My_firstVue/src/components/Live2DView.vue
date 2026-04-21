@@ -67,7 +67,11 @@ const setMouthOpen = (value) => {
   if (live2dModel) {
     // value 的范围通常在 0.0 (闭嘴) 到 1.0 (张大)
     // 你可能需要根据音量大小动态计算这个值
-    live2dModel.internalModel.coreModel.setParameterValueById(PARAM_MOUTH_OPEN_Y, value);
+      // 映射曲线：增强低音量响应
+    const x = Math.min(1, Math.max(0, rawVolume));
+    const y = 1 - Math.pow(1 - x, 1.5); // 可调指数
+    const finalValue = Math.max(0.05, y * 0.8); // 最小张嘴 5%，最大 80%
+    live2dModel.internalModel.coreModel.setParameterValueById(PARAM_MOUTH_OPEN_Y, finalValue);
   }
 };
 

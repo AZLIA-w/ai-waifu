@@ -55,7 +55,9 @@
     <h3>🔊 TTS 引擎</h3>
     <select v-model="ttsEngine" class="voice-select">
       <option value="gpt-sovits">GPT-SoVITS (本地)</option>
-      <option value="edge-tts-streaming">Edge TTS (微软)</option>
+      <option value="edge-tts-streaming">Edge TTS (流式)</option>
+      <option value="edge-tts-nonestreaming">Edgne TTS (非流式)</option>
+
     </select>
   </div>
 
@@ -228,7 +230,8 @@ const voiceOptions = ref([])
 // 定义引擎对应的音色列表
 const voiceMap = {
   'gpt-sovits': ['Roxy', 'voice_1', 'voice_2', 'voice_3'],
-  'edge-tts-streaming': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)']
+  'edge-tts-streaming': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)'],
+  'edge-tts-nonestreaming': ['Xiaoxiao (女)', 'Yunxi (男)', 'Xiaoyi (女)', 'Yunyang (男)']
 }
 // live2d响应式变量
 const live2dViewRef = ref(null); // 获取组件实例的引用
@@ -357,6 +360,16 @@ socket.onmessage = async (event) => {
       messages.value.pop()
     }
   }
+  else if (data.type === 'reply') {
+  // 非流式音频回复
+  if (data.audio) {
+    const blob = base64ToBlob(data.audio, 'audio/mp3')
+    const url = URL.createObjectURL(blob)
+    audioPlayer.value.src = url
+    audioPlayer.value.play()
+  }
+  isLoading.value = false
+}
 }
 
 
@@ -431,12 +444,17 @@ watch(ttsEngine, (newEngine) => {
   }
 }, { immediate: true })
 
+
+// abandoned: 放弃这些细致入微的模块，嘴型控制都不要了
 // 监听音量变化，驱动 Live2D 嘴型
 // 假设你的 useStreamingAudio 返回的 volume 是一个 ref，范围在 0-1
 watch(volume, (newVolume) => {
   // 当音量变化时，调用 Live2DView 组件暴露的 setMouthOpen 方法
   live2dViewRef.value?.setMouthOpen(newVolume);
+  console.log('当前音量:', newVolume);
 });
+console.log('当前音量:', volume.value);
+// abandoned: 放弃这些细致入微的模块，嘴型控制都不要了
 
 </script>
 
